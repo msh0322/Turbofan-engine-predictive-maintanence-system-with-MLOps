@@ -1,0 +1,43 @@
+{
+    "dataset": "NASA C-MAPSS FD004 official test split",
+    "evaluation_unit": "one final observed cycle per engine",
+    "number_of_test_engines": 248,
+    "target": "RUL_capped_125",
+    "prediction_clipping": [
+        0,
+        125
+    ],
+    "best_model_by_RMSE": "XGBoost",
+    "metrics": [
+        {
+            "model": "XGBoost",
+            "MAE": 12.170597941164047,
+            "RMSE": 17.217321074480672,
+            "R2": 0.8395369327730042
+        },
+        {
+            "model": "LightGBM",
+            "MAE": 12.162863011969128,
+            "RMSE": 17.326817672257178,
+            "R2": 0.8374894562668365
+        },
+        {
+            "model": "Random Forest",
+            "MAE": 13.406362777707283,
+            "RMSE": 18.178796381793337,
+            "R2": 0.821114893861769
+        },
+        {
+            "model": "LSTM",
+            "MAE": 16.40983299862954,
+            "RMSE": 22.21561502775274,
+            "R2": 0.7328466561066521
+        },
+        {
+            "model": "Linear Regression",
+            "MAE": 22.08377907514479,
+            "RMSE": 27.03936401217186,
+            "R2": 0.6042354617571823
+        }
+    ]
+}
