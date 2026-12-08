@@ -9,3 +9,13 @@ __pycache__/
 .ipynb_checkpoints/
 *.joblib
 artifacts/model_training/
+
+artifacts/
+__pycache__/
+*.joblib
+*.pt
+
+artifacts/
+__pycache__/
+*.joblib
+*.pt
