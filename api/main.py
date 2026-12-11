@@ -1,197 +1,129 @@
-"""
-FastAPI application for the Turbofan Engine Predictive Maintenance project.
 
-This API accepts already transformed / feature-engineered sensor records.
-It delegates predictions to pipeline.prediction_pipeline, which loads the
-production model and applies the saved training imputer and feature order.
-
-Run from the project root:
-    uvicorn turbofan_predictive_maintenance.api.main:app --reload
-
-Swagger documentation:
-    http://127.0.0.1:8000/docs
-"""
-
-from __future__ import annotations
-
-import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
-import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from turbofan_predictive_maintenance.Database.mongodb_client import (
+    MongoDBClient
+)
 from turbofan_predictive_maintenance.pipeline.prediction_pipeline import (
     DEFAULT_MODEL_PATH,
     TurbofanPredictionPipeline,
-    PredictionPipelineError,
 )
 
-LOGGER = logging.getLogger("turbofan_api")
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
-)
+
+mongodb = None
+prediction_pipeline = None
 
 
 class PredictionRequest(BaseModel):
-    """Input records must contain the model's engineered feature columns."""
-
-    records: list[dict[str, Any]] = Field(
-        ...,
-        min_length=1,
-        description=(
-            "One or more transformed feature records. Include 'unit' and "
-            "'cycle' when sending engine histories."
-        ),
-    )
-    latest_only: bool = Field(
-        default=True,
-        description=(
-            "When true, predict only the latest cycle for each unit. "
-            "When false, predict every supplied row."
-        ),
-    )
-
-
-class PredictionItem(BaseModel):
-    """One predicted engine-cycle result."""
-
-    predicted_RUL: float
-    maintenance_status: str
-    unit: int | None = None
-    cycle: int | None = None
-
-
-class PredictionResponse(BaseModel):
-    """API response containing model information and predictions."""
-
-    model: str
-    prediction_count: int
-    predictions: list[dict[str, Any]]
+    records: list[dict[str, Any]]
+    latest_only: bool = True
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Load the production model once when the API starts."""
-    model_path = Path(DEFAULT_MODEL_PATH)
+    global mongodb, prediction_pipeline
 
-    try:
-        app.state.predictor = TurbofanPredictionPipeline(model_path=model_path)
-        LOGGER.info("Prediction model loaded successfully.")
-    except Exception:
-        LOGGER.exception("Could not initialize the prediction model.")
-        # Let startup fail clearly rather than starting an API that cannot predict.
-        raise
+    mongodb = MongoDBClient()
+    mongodb.test_connection()
+
+    prediction_pipeline = TurbofanPredictionPipeline(
+        model_path=DEFAULT_MODEL_PATH
+    )
 
     yield
 
-    LOGGER.info("Turbofan prediction API is shutting down.")
+    if mongodb:
+        mongodb.close()
 
 
 app = FastAPI(
-    title="Turbofan Engine Predictive Maintenance API",
-    description=(
-        "Predict remaining useful life (RUL) for turbofan engines using "
-        "the promoted NASA C-MAPSS FD004 machine-learning model. "
-        "Input records must already be transformed and feature-engineered."
-    ),
+    title="Turbofan Predictive Maintenance API",
+    description="Predictive maintenance using NASA FD004 data",
     version="1.0.0",
-    lifespan=lifespan,
+    lifespan=lifespan
 )
 
 
-@app.get("/", tags=["General"])
-def root() -> dict[str, str]:
-    """Basic API welcome endpoint."""
+@app.get("/")
+def home():
+    return {"message": "Turbofan Predictive Maintenance API is running"}
+
+
+@app.get("/health")
+def health():
     return {
-        "message": "Turbofan Predictive Maintenance API",
-        "docs": "/docs",
-        "health": "/health",
+        "api": "healthy",
+        "mongodb": mongodb.test_connection() if mongodb else False,
+        "model": prediction_pipeline is not None
     }
 
 
-@app.get("/health", tags=["General"])
-def health_check() -> dict[str, str]:
-    """Report whether the API and its prediction model are ready."""
-    predictor = getattr(app.state, "predictor", None)
-
-    if predictor is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Prediction model is not loaded.",
-        )
-
-    return {
-        "status": "healthy",
-        "model_status": "loaded",
-        "model": predictor.model_metadata.get(
-            "selected_model", predictor.estimator.__class__.__name__
-        ),
-    }
-
-
-@app.post(
-    "/predict",
-    response_model=PredictionResponse,
-    tags=["Predictions"],
-)
-def predict(request: PredictionRequest) -> PredictionResponse:
-    """
-    Generate RUL predictions from transformed feature records.
-
-    Send an engine's feature-engineered cycle history to receive its latest
-    prediction, or set latest_only=false to predict all supplied records.
-    """
-    predictor = getattr(app.state, "predictor", None)
-    if predictor is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Prediction model is not available.",
-        )
+@app.post("/predict")
+def predict(request: PredictionRequest):
+    if prediction_pipeline is None or mongodb is None:
+        raise HTTPException(503, "Application is not ready")
 
     try:
+        import pandas as pd
+
         input_df = pd.DataFrame(request.records)
 
-        result_df = predictor.predict_dataframe(
+        predictions = prediction_pipeline.predict(
             input_df,
-            latest_only=request.latest_only,
+            latest_only=request.latest_only
         )
 
-        # Convert NumPy/Pandas scalar values to JSON-compatible Python values.
-        result_records = result_df.where(pd.notna(result_df), None).to_dict(
-            orient="records"
-        )
+        now = datetime.now(timezone.utc)
 
-        model_name = predictor.model_metadata.get(
-            "selected_model", predictor.estimator.__class__.__name__
-        )
+        sensor_records = input_df.to_dict(orient="records")
 
-        return PredictionResponse(
-            model=model_name,
-            prediction_count=len(result_records),
-            predictions=result_records,
-        )
+        prediction_records = predictions.to_dict(orient="records")
 
-    except (PredictionPipelineError, ValueError, TypeError) as exc:
-        LOGGER.warning("Invalid prediction request: %s", exc)
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception as exc:
-        LOGGER.exception("Unexpected prediction error.")
-        raise HTTPException(
-            status_code=500,
-            detail="Prediction failed due to an internal server error.",
-        ) from exc
+        for record in sensor_records:
+            record["created_at"] = now
+
+        for record in prediction_records:
+            record["created_at"] = now
+
+        mongodb.save_sensor_data(sensor_records)
+        mongodb.save_predictions(prediction_records)
+
+        return {
+            "status": "success",
+            "predictions_saved": len(prediction_records),
+            "sensor_records_saved": len(sensor_records),
+            "predictions": prediction_records
+        }
+
+    except Exception as error:
+        raise HTTPException(500, detail=str(error))
 
 
-if __name__ == "__main__":
-    import uvicorn
+@app.get("/predictions")
+def get_predictions(limit: int = 100):
+    if mongodb is None:
+        raise HTTPException(503, "Database unavailable")
 
-    uvicorn.run(
-        "turbofan_predictive_maintenance.api.main:app",
-        host="127.0.0.1",
-        port=8000,
-        reload=True,
+    if not 1 <= limit <= 1000:
+        raise HTTPException(400, "Limit must be between 1 and 1000")
+
+    return mongodb.get_predictions(limit=limit)
+
+
+@app.get("/predictions/{unit_id}")
+def get_engine_predictions(unit_id: int, limit: int = 100):
+    if mongodb is None:
+        raise HTTPException(503, "Database unavailable")
+
+    if not 1 <= limit <= 1000:
+        raise HTTPException(400, "Limit must be between 1 and 1000")
+
+    return mongodb.get_predictions(
+        unit_id=unit_id,
+        limit=limit
     )

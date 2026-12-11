@@ -1,0 +1,11 @@
+.env
+venv/
+__pycache__/
+.ipynb_checkpoints/
+logs/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.joblib
+artifacts/model_training/
