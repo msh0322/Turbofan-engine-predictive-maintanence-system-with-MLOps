@@ -43,6 +43,9 @@ from_root
 dill
 neuro_mf
 boto3
+pytest
+httpx
+pytest-cov
 mypy-boto3-s3
 botocore
 jinja2
